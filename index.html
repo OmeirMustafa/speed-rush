@@ -1,85 +1,570 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>HYPER RUSH</title>
-    <link rel="stylesheet" href="/src/style.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;700;900&display=swap" rel="stylesheet">
-  </head>
-  <body>
-    <div id="game-container">
-      <canvas id="game-canvas"></canvas>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>HORIZON ENTITY</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Space Mono', monospace; }
+    html, body { 
+      width: 100%; height: 100%; 
+      overflow: hidden;
+      background: #000; 
+      touch-action: none; 
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    canvas { 
+      position: absolute; top: 0; left: 0;
+      width: 100%; height: 100%; 
+    }
+    #bgCanvas { z-index: 1; }
+    #fxCanvas { z-index: 2; }
+    #partCanvas { z-index: 3; }
+    #uiCanvas { z-index: 4; }
+    
+    #overlay {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0,0,0,0.85);
+      z-index: 10;
+      display: flex; flex-direction: column;
+      justify-content: center; align-items: center;
+      opacity: 0; visibility: hidden;
+      transition: opacity 0.8s ease;
+      text-align: center;
+    }
+    #overlay.active {
+      opacity: 1; visibility: visible;
+    }
+    #ov-title { color: #888; font-size: 22px; letter-spacing: 4px; margin-bottom: 20px; }
+    #ov-score { color: #fff; font-size: 48px; font-weight: bold; margin-bottom: 20px; }
+    #ov-stats { color: #888; font-size: 15px; margin-bottom: 20px; line-height: 1.5; }
+    #ov-zone { font-size: 14px; margin-bottom: 40px; }
+    #ov-btn {
+      background: transparent; border: 2px solid #fff; color: #fff;
+      padding: 15px 30px; font-size: 18px; font-weight: bold;
+      text-transform: uppercase; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="bgCanvas"></canvas>
+  <canvas id="fxCanvas"></canvas>
+  <canvas id="partCanvas"></canvas>
+  <canvas id="uiCanvas"></canvas>
+
+  <div id="overlay">
+    <div id="ov-title">YOU FADED</div>
+    <div id="ov-score">0</div>
+    <div id="ov-stats">0.0 km<br>0 km/h PEAK</div>
+    <div id="ov-zone" style="color: #fff;">ZONE REACHED</div>
+    <button id="ov-btn">PUSH AGAIN</button>
+  </div>
+
+  <script>
+    // --- CANVAS SETUP ---
+    const canvases = ['bg', 'fx', 'part', 'ui'].reduce((acc, id) => {
+      acc[id] = document.getElementById(id + 'Canvas');
+      acc[id + 'Ctx'] = acc[id].getContext('2d', { alpha: id !== 'bg' });
+      return acc;
+    }, {});
+    
+    let W, H, CX, CY;
+    function resize() {
+      W = window.innerWidth;
+      H = window.innerHeight;
+      CX = W / 2;
+      CY = H / 2;
+      ['bg', 'fx', 'part', 'ui'].forEach(id => {
+        canvases[id].width = W;
+        canvases[id].height = H;
+      });
+    }
+    window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', resize);
+    resize();
+
+    // --- GAME STATE ---
+    const state = {
+      speed: 0, maxSpeed: 0, distance: 0,
+      zone: 0, zoneProgress: 0,
+      boosting: false,
+      boomTimer: 0, boomCooldown: 3000,
+      particles: [], cracks: [], boomRings: [],
+      screenShake: 0, alive: true,
+      startTime: 0, score: 0
+    };
+
+    // --- CONSTANTS ---
+    const ACCEL = 180;
+    const DECEL = 60;
+    const MAX_SPEED = 99999;
+    
+    // --- ZONES ---
+    const ZONES = [
+      { name: "CITY STREETS", max: 100, colors: { bg: '#1a0a00', fg1: '#ff6600', fg2: '#1a0033' } },
+      { name: "DESERT HIGHWAY", max: 500, colors: { bg: '#3d1f00', fg1: '#ff8c42', fg2: '#d4a017' } },
+      { name: "COASTAL STORM", max: 1000, colors: { bg: '#001a1a', fg1: '#e0f0ff', fg2: '#334455' } },
+      { name: "UPPER ATMOSPHERE", max: 5000, colors: { bg: '#0a0020', fg1: '#0044ff', fg2: '#ffffff' } },
+      { name: "NEAR-SPACE AURORA", max: 10000, colors: { bg: '#000000', fg1: '#00ff88', fg2: '#8800ff' } },
+      { name: "DEEP SPACE NEBULA", max: 50000, colors: { bg: '#050010', fg1: '#ff0088', fg2: '#00ffff' } },
+      { name: "ABSTRACT VOID", max: MAX_SPEED, colors: { bg: '#000000', fg1: '#ffffff', fg2: '#ff00ff' } }
+    ];
+
+    function getZoneIndex(speed) {
+      for (let i = 0; i < ZONES.length; i++) {
+        if (speed <= ZONES[i].max) return i;
+      }
+      return ZONES.length - 1;
+    }
+
+    // --- INPUT ---
+    const handleStart = (e) => {
+      e.preventDefault();
+      if (!state.alive) return;
+      state.boosting = true;
+      if (state.startTime === 0) state.startTime = Date.now();
       
-      <!-- UI Layer -->
-      <div id="ui-layer">
+      const touch = e.touches ? e.touches[0] : e;
+      triggerBoom(touch.clientX, touch.clientY);
+    };
+    const handleEnd = (e) => {
+      e.preventDefault();
+      state.boosting = false;
+    };
+
+    document.addEventListener('touchstart', handleStart, { passive: false });
+    document.addEventListener('touchend', handleEnd, { passive: false });
+    document.addEventListener('mousedown', handleStart);
+    document.addEventListener('mouseup', handleEnd);
+    
+    document.addEventListener('keydown', e => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') {
+        if (!state.boosting && state.alive) {
+          state.boosting = true;
+          if (state.startTime === 0) state.startTime = Date.now();
+          triggerBoom(CX, CY);
+        }
+      }
+    });
+    document.addEventListener('keyup', e => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') state.boosting = false;
+    });
+
+    document.getElementById('ov-btn').addEventListener('click', resetGame);
+
+    function triggerGameOver() {
+      state.alive = false;
+      state.score = Math.floor(state.distance * 10 + state.maxSpeed * 0.5);
+      
+      document.getElementById('ov-score').innerText = state.score.toLocaleString();
+      document.getElementById('ov-stats').innerHTML = `${state.distance.toFixed(1)} km<br>${Math.floor(state.maxSpeed).toLocaleString()} km/h PEAK`;
+      document.getElementById('ov-zone').innerText = ZONES[state.zone].name;
+      document.getElementById('ov-zone').style.color = ZONES[state.zone].colors.fg1;
+      
+      document.getElementById('overlay').classList.add('active');
+    }
+
+    function resetGame() {
+      state.speed = 0; state.maxSpeed = 0; state.distance = 0;
+      state.zone = 0; state.zoneProgress = 0;
+      state.boomTimer = 0; state.screenShake = 0;
+      state.particles.length = 0; state.cracks.length = 0; state.boomRings.length = 0;
+      state.alive = true; state.startTime = 0;
+      document.getElementById('overlay').classList.remove('active');
+    }
+
+    // --- SONIC BOOMS ---
+    function triggerBoom(x, y) {
+      let maxR, col, tier;
+      if (state.speed < 500) { maxR = 80; col = '255,220,100'; tier = 1; }
+      else if (state.speed < 1000) { maxR = 180; col = '255,255,255'; tier = 2; }
+      else if (state.speed < 5000) { maxR = 350; col = '100,200,255'; tier = 3; }
+      else if (state.speed < 10000) { maxR = 600; col = '200,100,255'; tier = 4; }
+      else if (state.speed < 50000) { maxR = W; col = '255,50,50'; tier = 5; }
+      else { 
+        maxR = W * 1.5; col = '255,255,255'; tier = 6;
+        state.screenShake = 12;
+        for(let i=0; i<4; i++) spawnCrack();
+      }
+      
+      state.boomRings.push({ x, y, radius: 10, maxRadius: maxR, speed: maxR / 0.6, colorStr: col, opacity: 1.0 });
+    }
+
+    function spawnCrack() {
+      const sides = [
+        {x: 0, y: Math.random()*H}, {x: W, y: Math.random()*H},
+        {x: Math.random()*W, y: 0}, {x: Math.random()*W, y: H}
+      ];
+      const start = sides[Math.floor(Math.random()*sides.length)];
+      
+      const pts = [start];
+      let curr = {x: start.x, y: start.y};
+      for(let i=0; i<5; i++) {
+        curr = {
+          x: curr.x + (CX - curr.x)*0.3 + (Math.random()-0.5)*100,
+          y: curr.y + (CY - curr.y)*0.3 + (Math.random()-0.5)*100
+        };
+        pts.push(curr);
+      }
+      state.cracks.push({ pts, life: 1.5, maxLife: 1.5 });
+    }
+
+    // --- MAIN LOOP ---
+    let lastTime = 0;
+    let bgOffset = 0;
+    let frameCount = 0;
+
+    function loop(time) {
+      requestAnimationFrame(loop);
+      if (!lastTime) lastTime = time;
+      let delta = (time - lastTime) / 1000;
+      lastTime = time;
+      if (delta > 0.05) delta = 0.05;
+      frameCount++;
+
+      if (state.alive && state.startTime > 0) {
+        if (state.boosting) {
+          state.speed = Math.min(state.speed + ACCEL * delta, MAX_SPEED);
+        } else {
+          state.speed = Math.max(state.speed - DECEL * delta, 0);
+        }
         
-        <!-- Main Menu -->
-        <div id="screen-main-menu" class="screen active">
-          <h1 class="title">HYPER <br><span class="neon-text">RUSH</span></h1>
-          <div class="high-score">HIGH SCORE: <span id="main-high-score">0</span></div>
-          <div class="credits-display">CREDITS: <span id="main-credits" class="neon-text">0</span></div>
-          <button id="btn-start" class="btn">TAP TO START</button>
-          <button id="btn-garage" class="btn btn-small">GARAGE</button>
-        </div>
+        if (state.speed === 0) triggerGameOver();
+        
+        state.distance += (state.speed / 3600) * delta;
+        state.maxSpeed = Math.max(state.maxSpeed, state.speed);
 
-        <!-- Game HUD -->
-        <div id="screen-game" class="screen">
-          <div class="hud-top">
-            <div class="score">SCORE: <span id="hud-score">0</span></div>
-            <div class="speed">SPEED: <span id="hud-speed">1.0x</span></div>
-          </div>
-          <div class="hyper-energy-bar">
-            <div id="hyper-energy-fill"></div>
-          </div>
-          <div class="hyper-text" id="hyper-text">HYPER ENERGY!</div>
-        </div>
+        state.boomTimer -= delta * 1000;
+        if (state.boomTimer <= 0) {
+          triggerBoom(CX, CY);
+          state.boomTimer = state.boomCooldown;
+        }
+      }
 
-        <!-- Revive Prompt -->
-        <div id="screen-revive" class="screen">
-          <h2 class="title">CRASHED!</h2>
-          <div class="final-score">SCORE: <span id="revive-score">0</span></div>
-          <button id="btn-watch-ad" class="btn" style="margin-bottom: 15px; border-color: var(--neon-pink); box-shadow: 0 0 15px rgba(255, 0, 234, 0.4);">WATCH AD TO REVIVE</button>
-          <button id="btn-skip-revive" class="btn btn-small">SKIP</button>
-        </div>
+      // Zone logic
+      const targetZone = getZoneIndex(state.speed);
+      if (targetZone !== state.zone) {
+        state.zoneProgress += delta / 1.5;
+        if (state.zoneProgress >= 1.0) {
+          state.zone = targetZone;
+          state.zoneProgress = 0;
+        }
+      } else {
+        state.zoneProgress = Math.max(state.zoneProgress - delta, 0);
+      }
 
-        <!-- Mock Ad Screen -->
-        <div id="screen-mock-ad" class="screen" style="background: black; z-index: 100;">
-          <h2 style="color: white; font-size: 2rem;">SIMULATING AD...</h2>
-          <p style="color: #aaa; margin-top: 20px; font-size: 1.5rem;">Reward in: <span id="mock-ad-counter">3</span></p>
-        </div>
+      bgOffset += state.speed * 0.004;
 
-        <!-- Game Over -->
-        <div id="screen-game-over" class="screen">
-          <h2 class="title">GAME OVER</h2>
-          <div class="final-score">SCORE: <span id="go-score">0</span></div>
-          <div class="credits-earned">EARNED CREDITS: <span id="go-credits" class="neon-text">0</span></div>
-          <button id="btn-restart" class="btn">RESTART</button>
-          <button id="btn-menu" class="btn btn-small">MAIN MENU</button>
-        </div>
+      // Render
+      drawBg();
+      drawFx(delta, time);
+      drawParticles(delta);
+      drawUI(delta, time);
+      
+      if (state.screenShake > 0) {
+        state.screenShake *= 0.4;
+        if (state.screenShake < 0.5) state.screenShake = 0;
+      }
+    }
 
-        <!-- Garage -->
-        <div id="screen-garage" class="screen">
-          <h2 class="title" style="font-size: 3rem;">GARAGE</h2>
-          <div class="credits-display">CREDITS: <span id="garage-credits" class="neon-text">0</span></div>
-          
-          <div class="tabs">
-            <button class="tab-btn active" data-tab="skins">SKINS</button>
-            <button class="tab-btn" data-tab="trails">TRAILS</button>
-            <button class="tab-btn" data-tab="themes">THEMES</button>
-          </div>
-          
-          <div id="shop-grid" class="shop-grid">
-            <!-- Items injected by JS -->
-          </div>
+    // --- RENDER BACKGROUND ---
+    function drawBg() {
+      const ctx = canvases.bgCtx;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, W, H);
 
-          <button id="btn-garage-back" class="btn btn-small">BACK</button>
-        </div>
+      let shakeX = 0, shakeY = 0;
+      if (state.screenShake > 0) {
+        shakeX = (Math.random()-0.5)*state.screenShake;
+        shakeY = (Math.random()-0.5)*state.screenShake;
+      }
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
 
-      </div>
-    </div>
-    <script type="module" src="/src/main.js"></script>
-  </body>
+      drawZone(ctx, state.zone, 1.0);
+      if (state.zoneProgress > 0) {
+        let nextZone = state.zone + 1 > 6 ? 6 : state.zone + 1;
+        if (state.zone > getZoneIndex(state.speed)) nextZone = state.zone - 1;
+        ctx.globalAlpha = state.zoneProgress;
+        drawZone(ctx, nextZone, 1.0);
+      }
+      ctx.restore();
+    }
+
+    function drawZone(ctx, zIdx, alpha) {
+      const z = ZONES[zIdx];
+      ctx.fillStyle = z.colors.bg;
+      ctx.fillRect(0, 0, W, H);
+      
+      ctx.fillStyle = z.colors.fg1;
+      const off1 = (bgOffset * 0.5) % 100;
+      for(let i=-1; i<W/100 + 2; i++) {
+        ctx.fillRect(i*100 - off1, CY + 50, 40, H);
+      }
+      
+      ctx.fillStyle = z.colors.fg2;
+      const off2 = bgOffset % 200;
+      for(let i=-1; i<W/200 + 2; i++) {
+        ctx.fillRect(i*200 - off2, CY + 100 + Math.sin(i)*50, 80, H);
+      }
+    }
+
+    // --- RENDER FX ---
+    let lastCrackTime = 0;
+    function drawFx(delta, time) {
+      const ctx = canvases.fxCtx;
+      ctx.clearRect(0, 0, W, H);
+      
+      let shakeX = 0, shakeY = 0;
+      if (state.screenShake > 0) {
+        shakeX = (Math.random()-0.5)*state.screenShake;
+        shakeY = (Math.random()-0.5)*state.screenShake;
+      }
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+
+      const intensity = state.speed / MAX_SPEED;
+
+      // 1. Speed lines
+      if (intensity > 0.01) {
+        const lines = Math.floor(intensity * 80);
+        ctx.strokeStyle = `rgba(0, 255, 255, ${0.1 + intensity*0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for(let i=0; i<lines; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const r1 = 100 + Math.random() * 200;
+          const r2 = r1 + 40 + intensity * 200;
+          ctx.moveTo(CX + Math.cos(angle)*r1, CY + Math.sin(angle)*r1);
+          ctx.lineTo(CX + Math.cos(angle)*r2, CY + Math.sin(angle)*r2);
+        }
+        ctx.stroke();
+      }
+
+      // 2. Vignette
+      if (intensity > 0.1) {
+        const grd = ctx.createRadialGradient(CX, CY, H*0.2, CX, CY, H);
+        grd.addColorStop(0, 'transparent');
+        grd.addColorStop(1, `rgba(0,0,0,${intensity * 0.8})`);
+        ctx.fillStyle = grd;
+        ctx.fillRect(-shakeX, -shakeY, W, H);
+      }
+
+      // 3. Lightning
+      if (state.speed > 1000 && Math.random() < 0.1) {
+        ctx.strokeStyle = 'white';
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        const startX = Math.random() > 0.5 ? 0 : W;
+        let cx = startX, cy = Math.random()*H;
+        ctx.moveTo(cx, cy);
+        for(let i=0; i<4; i++) {
+          cx += (CX - cx)*0.5 + (Math.random()-0.5)*100;
+          cy += (CY - cy)*0.5 + (Math.random()-0.5)*100;
+          ctx.lineTo(cx, cy);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      }
+
+      // 4. Warp
+      if (state.speed > 5000 && frameCount % 2 === 0) {
+        // Pixel manipulation is too slow in JS for full screen.
+        // We'll simulate warp by shifting global composite slices.
+        const warpAmt = ((state.speed - 5000) / 5000) * 8;
+        ctx.fillStyle = `rgba(0, 255, 255, ${Math.min(warpAmt*0.01, 0.1)})`;
+        ctx.fillRect(-shakeX, -shakeY, W, H);
+      }
+
+      // 5. Dimensional Tears
+      if (state.speed > 10000 && time - lastCrackTime > 600) {
+        spawnCrack();
+        lastCrackTime = time;
+      }
+      
+      for(let i=state.cracks.length-1; i>=0; i--) {
+        const c = state.cracks[i];
+        c.life -= delta;
+        if (c.life <= 0) { state.cracks.splice(i,1); continue; }
+        
+        ctx.strokeStyle = `rgba(0, 255, 255, ${c.life/c.maxLife})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(c.pts[0].x, c.pts[0].y);
+        for(let j=1; j<c.pts.length; j++) ctx.lineTo(c.pts[j].x, c.pts[j].y);
+        ctx.stroke();
+      }
+
+      // 6. Reality Dissolve
+      if (state.speed > 50000 && frameCount % 3 === 0) {
+        ctx.fillStyle = 'white';
+        for(let i=0; i<15; i++) {
+          ctx.fillRect(Math.random()*W, Math.random()*H, 20+Math.random()*40, 20+Math.random()*40);
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // --- RENDER PARTICLES ---
+    function spawnParticle() {
+      if (state.particles.length > 400) return;
+      let type, color, size, vx, vy, life;
+      if (state.speed > 50000) {
+        type = 'fracture'; color = '#fff'; size = 2+Math.random()*4;
+        const a = Math.random()*Math.PI*2; const s = 500+Math.random()*500;
+        vx = Math.cos(a)*s; vy = Math.sin(a)*s; life = 1.0;
+      } else if (state.speed > 10000) {
+        type = 'nebula'; color = `hsl(${Math.random()*360},100%,50%)`;
+        size = 20+Math.random()*40; vx = (Math.random()-0.5)*100; vy = (Math.random()-0.5)*100; life = 3.0;
+      } else if (state.speed > 5000) {
+        type = 'spark'; color = '#ffffaa'; size = 2+Math.random()*3;
+        vx = (Math.random()-0.5)*400; vy = -200 - Math.random()*200; life = 1.5;
+      } else if (state.speed > 1000) {
+        type = 'tornado'; color = '#aaa'; size = 2+Math.random()*3;
+        const side = Math.random() > 0.5 ? 1 : -1;
+        vx = side * (300+Math.random()*300); vy = (Math.random()-0.5)*200; life = 2.0;
+      } else if (state.speed > 500) {
+        type = 'wind'; color = '#fff'; size = Math.random()*2;
+        vx = 800+Math.random()*400; vy = 0; life = 1.0;
+      } else if (state.speed >= 100) {
+        type = 'dust'; color = '#8b5a2b'; size = 2+Math.random()*4;
+        vx = (Math.random()-0.5)*50; vy = -100 - Math.random()*100; life = 2.0;
+      } else {
+        return;
+      }
+
+      let px = type==='wind' ? 0 : Math.random()*W;
+      let py = type==='dust' ? H : Math.random()*H;
+      
+      state.particles.push({x: px, y: py, vx, vy, life, maxLife: life, size, color, type});
+    }
+
+    function drawParticles(delta) {
+      const ctx = canvases.partCtx;
+      ctx.clearRect(0, 0, W, H);
+      
+      let shakeX = 0, shakeY = 0;
+      if (state.screenShake > 0) {
+        shakeX = (Math.random()-0.5)*state.screenShake;
+        shakeY = (Math.random()-0.5)*state.screenShake;
+      }
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+
+      let spawns = 0;
+      if (state.speed > 100) spawns = 2;
+      if (state.speed > 1000) spawns = 4;
+      if (state.speed > 10000) spawns = 1;
+      for(let i=0; i<spawns; i++) spawnParticle();
+
+      for(let i=state.particles.length-1; i>=0; i--) {
+        const p = state.particles[i];
+        p.life -= delta;
+        if (p.life <= 0) { state.particles.splice(i,1); continue; }
+        
+        p.x += p.vx * delta; p.y += p.vy * delta;
+        
+        ctx.globalAlpha = p.life / p.maxLife;
+        ctx.fillStyle = p.color;
+        
+        if (p.type === 'wind') {
+          ctx.fillRect(p.x, p.y, p.size*20, p.size);
+        } else if (p.type === 'nebula') {
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI*2); ctx.fill();
+        } else {
+          ctx.fillRect(p.x, p.y, p.size, p.size);
+        }
+      }
+      ctx.restore();
+    }
+
+    // --- RENDER UI ---
+    function drawUI(delta, time) {
+      const ctx = canvases.uiCtx;
+      ctx.clearRect(0, 0, W, H);
+
+      // Booms
+      for(let i=state.boomRings.length-1; i>=0; i--) {
+        const r = state.boomRings[i];
+        r.radius += r.speed * delta;
+        r.opacity = 1.0 - (r.radius / r.maxRadius);
+        if (r.opacity <= 0) { state.boomRings.splice(i,1); continue; }
+        
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, r.radius, 0, Math.PI*2);
+        ctx.strokeStyle = `rgba(${r.colorStr}, ${r.opacity})`;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+
+      // HUD Text
+      ctx.fillStyle = 'white';
+      ctx.shadowColor = 'black';
+      ctx.shadowBlur = 4;
+      
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 28px "Space Mono", monospace';
+      ctx.fillText(Math.floor(state.speed).toLocaleString() + ' km/h', 20, 40);
+      
+      ctx.font = '13px "Space Mono", monospace';
+      ctx.fillStyle = ZONES[state.zone].colors.fg1;
+      ctx.fillText(ZONES[state.zone].name, 20, 60);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'white';
+      ctx.font = '18px "Space Mono", monospace';
+      ctx.fillText((state.distance).toFixed(1) + ' km', W - 20, 40);
+      
+      ctx.font = '13px "Space Mono", monospace';
+      ctx.fillStyle = '#aaa';
+      ctx.fillText(Math.floor(state.maxSpeed).toLocaleString() + ' km/h', W - 20, 60);
+
+      ctx.shadowBlur = 0;
+
+      // Horizon Point
+      const hx = CX, hy = H * 0.38;
+      const hR = 6 + Math.sin(time*0.003)*4;
+      const grd = ctx.createRadialGradient(hx, hy, 0, hx, hy, hR*3);
+      grd.addColorStop(0, 'white');
+      grd.addColorStop(1, ZONES[state.zone].colors.bg);
+      
+      ctx.fillStyle = grd;
+      ctx.beginPath();
+      ctx.arc(hx, hy, hR*3, 0, Math.PI*2);
+      ctx.fill();
+
+      // Rays
+      const intensity = state.speed / MAX_SPEED;
+      if (intensity > 0) {
+        ctx.strokeStyle = `rgba(255,255,255,${intensity*0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy); ctx.lineTo(hx - 50*intensity, hy - 100*intensity);
+        ctx.moveTo(hx, hy); ctx.lineTo(hx, hy - 120*intensity);
+        ctx.moveTo(hx, hy); ctx.lineTo(hx + 50*intensity, hy - 100*intensity);
+        ctx.stroke();
+      }
+
+      // Instruction
+      if (time < 4000 && state.startTime === 0) {
+        ctx.fillStyle = `rgba(255,255,255,${0.5 * (1 - time/4000)})`;
+        ctx.textAlign = 'center';
+        ctx.font = '15px "Space Mono", monospace';
+        ctx.fillText('HOLD TO ACCELERATE', CX, H - 100);
+      }
+    }
+
+    // Start
+    requestAnimationFrame(loop);
+  </script>
+</body>
 </html>
